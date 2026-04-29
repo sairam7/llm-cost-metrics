@@ -9,3 +9,4 @@ dist/
 .DS_Store
 .idea/
 screenshots/
+# docs/images are intentionally tracked
