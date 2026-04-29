@@ -1,12 +1,12 @@
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
-from sqlalchemy import func, cast, Date
-from datetime import datetime, date
+from sqlalchemy import func
+from datetime import datetime
 from typing import Optional
 
 from database import get_db
 from models import LLMUsage
-from schemas import UsageCreate, UsageRead, SummaryStats, ModelBreakdown, DailyUsage
+from schemas import UsageCreate, UsageRead, SummaryStats, ModelBreakdown, DailyUsage, UserModelRow
 
 router = APIRouter(prefix="/metrics", tags=["metrics"])
 
@@ -124,13 +124,13 @@ def daily(
 
     rows = (
         q.with_entities(
-            cast(LLMUsage.timestamp, Date).label("date"),
+            func.date(LLMUsage.timestamp).label("date"),
             func.sum(LLMUsage.cost_usd).label("total_cost_usd"),
             func.count(LLMUsage.id).label("total_requests"),
             func.sum(LLMUsage.total_tokens).label("total_tokens"),
         )
-        .group_by(cast(LLMUsage.timestamp, Date))
-        .order_by(cast(LLMUsage.timestamp, Date))
+        .group_by(func.date(LLMUsage.timestamp))
+        .order_by(func.date(LLMUsage.timestamp))
         .all()
     )
 
@@ -139,6 +139,80 @@ def daily(
             date=str(r.date),
             total_cost_usd=round(r.total_cost_usd or 0, 6),
             total_requests=r.total_requests,
+            total_tokens=r.total_tokens or 0,
+        )
+        for r in rows
+    ]
+
+
+@router.get("/users", response_model=list[str])
+def list_users(db: Session = Depends(get_db)):
+    rows = (
+        db.query(LLMUsage.user)
+        .filter(LLMUsage.user.isnot(None))
+        .distinct()
+        .order_by(LLMUsage.user)
+        .all()
+    )
+    return [r.user for r in rows]
+
+
+@router.get("/table", response_model=list[UserModelRow])
+def table(
+    user: Optional[str] = None,
+    model: Optional[str] = None,
+    start: Optional[datetime] = None,
+    end: Optional[datetime] = None,
+    db: Session = Depends(get_db),
+):
+    q = db.query(LLMUsage)
+    if model:
+        q = q.filter(LLMUsage.model == model)
+    if start:
+        q = q.filter(LLMUsage.timestamp >= start)
+    if end:
+        q = q.filter(LLMUsage.timestamp <= end)
+
+    if user:
+        q = q.filter(LLMUsage.user == user)
+    else:
+        # restrict to top 10 users by cost within the current filters
+        top_users = (
+            q.with_entities(LLMUsage.user, func.sum(LLMUsage.cost_usd).label("c"))
+            .filter(LLMUsage.user.isnot(None))
+            .group_by(LLMUsage.user)
+            .order_by(func.sum(LLMUsage.cost_usd).desc())
+            .limit(10)
+            .all()
+        )
+        top_user_names = [r.user for r in top_users]
+        q = q.filter(LLMUsage.user.in_(top_user_names))
+
+    rows = (
+        q.with_entities(
+            LLMUsage.user,
+            LLMUsage.provider,
+            LLMUsage.model,
+            func.count(LLMUsage.id).label("requests"),
+            func.sum(LLMUsage.cost_usd).label("total_cost_usd"),
+            func.sum(LLMUsage.input_tokens).label("total_input_tokens"),
+            func.sum(LLMUsage.output_tokens).label("total_output_tokens"),
+            func.sum(LLMUsage.total_tokens).label("total_tokens"),
+        )
+        .group_by(LLMUsage.user, LLMUsage.provider, LLMUsage.model)
+        .order_by(func.sum(LLMUsage.cost_usd).desc())
+        .all()
+    )
+
+    return [
+        UserModelRow(
+            user=r.user,
+            provider=r.provider,
+            model=r.model,
+            requests=r.requests,
+            total_cost_usd=round(r.total_cost_usd or 0, 6),
+            total_input_tokens=r.total_input_tokens or 0,
+            total_output_tokens=r.total_output_tokens or 0,
             total_tokens=r.total_tokens or 0,
         )
         for r in rows

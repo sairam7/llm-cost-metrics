@@ -13,12 +13,27 @@ MODELS = [
     ("google",    "gemini-1.5-pro",    0.00000125, 0.000005),
 ]
 
+USERS = [
+    "alice@example.com",
+    "bob@example.com",
+    "carol@example.com",
+    "dave@example.com",
+    "eve@example.com",
+    "frank@example.com",
+    "grace@example.com",
+    "heidi@example.com",
+    "ivan@example.com",
+    "judy@example.com",
+    "mallory@example.com",
+    "niaj@example.com",
+]
+
 Base.metadata.create_all(bind=engine)
 db = SessionLocal()
 
 now = datetime.utcnow()
 records = []
-for i in range(200):
+for i in range(400):
     provider, model, in_price, out_price = random.choice(MODELS)
     in_tok = random.randint(200, 8000)
     out_tok = random.randint(50, 2000)
@@ -32,6 +47,7 @@ for i in range(200):
         total_tokens=in_tok + out_tok,
         cost_usd=cost,
         latency_ms=random.randint(300, 5000),
+        user=random.choice(USERS),
     ))
 
 db.add_all(records)

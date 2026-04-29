@@ -16,4 +16,5 @@ class LLMUsage(Base):
     cost_usd = Column(Float, default=0.0)
     latency_ms = Column(Integer, nullable=True)
     request_id = Column(String, nullable=True, index=True)
-    tags = Column(JSON, nullable=True)     # arbitrary key-value labels
+    user = Column(String, nullable=True, index=True)
+    tags = Column(JSON(none_as_null=True), nullable=True)
