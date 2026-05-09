@@ -4,6 +4,7 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 from datetime import datetime, timedelta, date
+from io import BytesIO
 import os
 
 API_BASE = os.getenv("API_BASE", "http://localhost:8000")
@@ -170,6 +171,65 @@ def kpi_card(label: str, value: str) -> str:
     </div>"""
 
 
+def build_excel_export(
+    summary_data: dict,
+    daily_data: list[dict],
+    model_data: list[dict],
+    table_df: pd.DataFrame,
+    from_date: date,
+    to_date: date,
+    selected_user: str,
+    selected_model: str,
+) -> bytes:
+    output = BytesIO()
+
+    summary_rows = [
+        {"Metric": "From", "Value": from_date.isoformat()},
+        {"Metric": "To", "Value": to_date.isoformat()},
+        {"Metric": "User Filter", "Value": selected_user},
+        {"Metric": "Model Filter", "Value": selected_model},
+        {"Metric": "Total Cost (USD)", "Value": summary_data.get("total_cost_usd", 0)},
+        {"Metric": "Requests", "Value": summary_data.get("total_requests", 0)},
+        {"Metric": "Input Tokens", "Value": summary_data.get("total_input_tokens", 0)},
+        {"Metric": "Output Tokens", "Value": summary_data.get("total_output_tokens", 0)},
+        {"Metric": "Avg Latency (ms)", "Value": summary_data.get("avg_latency_ms")},
+    ]
+
+    with pd.ExcelWriter(output, engine="xlsxwriter") as writer:
+        pd.DataFrame(summary_rows).to_excel(writer, sheet_name="Summary", index=False)
+        pd.DataFrame(daily_data).to_excel(writer, sheet_name="Daily Usage", index=False)
+        pd.DataFrame(model_data).to_excel(writer, sheet_name="By Model", index=False)
+        table_df.to_excel(writer, sheet_name="Usage Breakdown", index=False)
+
+        workbook = writer.book
+        money_fmt = workbook.add_format({"num_format": "$0.000000"})
+        int_fmt = workbook.add_format({"num_format": "#,##0"})
+        header_fmt = workbook.add_format({"bold": True, "bg_color": "#E9ECF5", "border": 1})
+
+        for sheet_name, worksheet in writer.sheets.items():
+            source_df = {
+                "Summary": pd.DataFrame(summary_rows),
+                "Daily Usage": pd.DataFrame(daily_data),
+                "By Model": pd.DataFrame(model_data),
+                "Usage Breakdown": table_df,
+            }[sheet_name]
+            for col_num, column_name in enumerate(source_df.columns):
+                worksheet.write(0, col_num, column_name, header_fmt)
+                width = max(12, min(32, len(str(column_name)) + 4))
+                column_values = source_df[column_name].dropna().astype(str)
+                if not column_values.empty:
+                    width = max(width, min(42, column_values.map(len).max() + 4))
+
+                column_format = None
+                if "cost" in column_name.lower() or "usd" in column_name.lower():
+                    column_format = money_fmt
+                elif "tokens" in column_name.lower() or "requests" in column_name.lower():
+                    column_format = int_fmt
+                worksheet.set_column(col_num, col_num, width, column_format)
+
+    return output.getvalue()
+
+
 # ── Sidebar ───────────────────────────────────────────────────────────────────
 with st.sidebar:
     st.session_state.test_mode = st.toggle(
@@ -228,11 +288,17 @@ with toggle_col:
 st.divider()
 
 # ── Global date filter ────────────────────────────────────────────────────────
-d1, d2, _ = st.columns([2, 2, 8])
-with d1:
-    from_date = st.date_input("From", value=date.today() - timedelta(days=30), key="gfrom")
-with d2:
-    to_date = st.date_input("To", value=date.today(), key="gto")
+date_group, _, export_group = st.columns([4, 5, 3])
+with date_group:
+    st.caption("Date Range")
+    d1, d2 = st.columns(2)
+    with d1:
+        from_date = st.date_input("From", value=date.today() - timedelta(days=30), key="gfrom")
+    with d2:
+        to_date = st.date_input("To", value=date.today(), key="gto")
+with export_group:
+    st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
+    export_placeholder = st.empty()
 
 start_dt = datetime.combine(from_date, datetime.min.time())
 end_dt   = datetime.combine(to_date,   datetime.max.time())
@@ -345,7 +411,6 @@ if table_data:
         "total_output_tokens": "Output Tokens",
         "total_tokens": "Total Tokens",
     })
-    df_tbl["Cost (USD)"] = df_tbl["Cost (USD)"].map(lambda x: f"${x:.6f}")
     n = df_tbl["User"].nunique()
     st.caption(
         f"Showing all records for **{selected_user}**" if selected_user != "All (Top 10)"
@@ -353,6 +418,37 @@ if table_data:
     )
     cols = ["User", "Provider", "Model", "Requests", "Cost (USD)",
             "Input Tokens", "Output Tokens", "Total Tokens"]
-    st.markdown(html_table(df_tbl[cols]), unsafe_allow_html=True)
+    export_bytes = build_excel_export(
+        summary_data=summary,
+        daily_data=daily,
+        model_data=by_model,
+        table_df=df_tbl[cols],
+        from_date=from_date,
+        to_date=to_date,
+        selected_user=selected_user,
+        selected_model=selected_model,
+    )
+    export_name = f"llm-cost-metrics-{from_date.isoformat()}-to-{to_date.isoformat()}.xlsx"
+    with export_placeholder.container():
+        st.download_button(
+            "Export to Excel",
+            data=export_bytes,
+            file_name=export_name,
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True,
+        )
+
+    df_display = df_tbl[cols].copy()
+    df_display["Cost (USD)"] = df_display["Cost (USD)"].map(lambda x: f"${x:.6f}")
+    st.markdown(html_table(df_display), unsafe_allow_html=True)
 else:
+    with export_placeholder.container():
+        st.download_button(
+            "Export to Excel",
+            data=b"",
+            file_name=f"llm-cost-metrics-{from_date.isoformat()}-to-{to_date.isoformat()}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True,
+            disabled=True,
+        )
     st.info("No data for the selected filters.")

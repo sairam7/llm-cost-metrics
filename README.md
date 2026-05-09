@@ -29,6 +29,7 @@ A dashboard for tracking cost and usage metrics across LLM providers (Anthropic,
 | **Cost by model** | Donut chart breaking down spend by provider / model |
 | **Token usage** | Bar chart of token volume per model |
 | **Usage breakdown table** | Per-user × per-model rows; filter by user, model, and date; defaults to top 10 users by cost |
+| **Excel export** | Download the current dashboard range as a multi-sheet `.xlsx` with summary, daily, model, and table data |
 | **Global date filter** | Single From / To picker drives every chart and the table simultaneously |
 | **Dark / light mode** | Runtime toggle — full CSS theming including sidebar, inputs, charts, and table |
 | **Test / Prod mode** | Sidebar toggle; in Prod mode the event-logging form is hidden |
